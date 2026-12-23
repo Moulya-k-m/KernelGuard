@@ -3,13 +3,6 @@ import ctypes
 import os
 import sys
 
-try:
-    from bcc import BPF
-except ImportError:
-    print("Error: BCC is not installed.")
-    print("Install python3-bpfcc to run this monitor.")
-    sys.exit(1)
-
 
 class ExecEvent(ctypes.Structure):
     _fields_ = [
@@ -20,47 +13,106 @@ class ExecEvent(ctypes.Structure):
     ]
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description="KernelGuard process execution monitor"
-    )
-    parser.add_argument(
-        "--pid", type=int, default=0,
-        help="Monitor a specific PID (0 monitors all processes)"
-    )
-    args = parser.parse_args()
+def decode_field(value):
+    """Safely decode a null-terminated event field."""
+    if isinstance(value, bytes):
+        return value.split(b"\0", 1)[0].decode(
+            "utf-8", errors="replace"
+        )
+    return str(value)
 
-    if args.pid < 0:
-        parser.error("PID cannot be negative")
 
-    source = os.path.join(
-        os.path.dirname(__file__),
+def format_event(event):
+    """Convert an execution event into a readable log entry."""
+    comm = decode_field(event.comm)
+    filename = decode_field(event.filename)
+
+    return (
+        f"PID: {event.pid:<8} "
+        f"UID: {event.uid:<6} "
+        f"COMMAND: {comm:<16} "
+        f"FILE: {filename}"
+    )
+
+
+def parse_pid(value):
+    """Accept zero or positive process IDs."""
+    try:
+        pid = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "PID must be an integer"
+        )
+
+    if pid < 0:
+        raise argparse.ArgumentTypeError(
+            "PID cannot be negative"
+        )
+
+    return pid
+
+
+def get_source_path():
+    return os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
         "ebpf",
         "exec_monitor.c"
     )
 
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="KernelGuard process execution monitor"
+    )
+
+    parser.add_argument(
+        "--pid",
+        type=parse_pid,
+        default=0,
+        help="Monitor a specific PID (0 monitors all processes)"
+    )
+
+    args = parser.parse_args()
+
+    source = get_source_path()
+
+    if not os.path.isfile(source):
+        print(f"[ERROR] eBPF source file not found: {source}")
+        return 1
+
+    # Import BCC only when the actual monitor is started.
+    try:
+        from bcc import BPF
+    except ImportError:
+        print("[ERROR] BCC is not installed.")
+        print("Install python3-bpfcc to run the monitor.")
+        return 1
+
     print("[KernelGuard] Loading eBPF monitor...")
 
-    bpf = BPF(src_file=source)
+    try:
+        bpf = BPF(src_file=source)
 
-    bpf["config"][ctypes.c_int(0)] = ctypes.c_uint(args.pid)
+        bpf["config"][ctypes.c_int(0)] = ctypes.c_uint(args.pid)
 
-    def handle_event(cpu, data, size):
-        event = bpf["events"].event(data)
+        def handle_event(cpu, data, size):
+            try:
+                event = bpf["events"].event(data)
+                print(format_event(event))
+            except Exception as error:
+                print(f"[ERROR] Failed to process event: {error}")
 
-        comm = event.comm.decode(errors="replace")
-        filename = event.filename.decode(errors="replace")
+        bpf["events"].open_perf_buffer(handle_event)
 
-        print(
-            f"PID: {event.pid:<8} "
-            f"UID: {event.uid:<6} "
-            f"COMMAND: {comm:<16} "
-            f"FILE: {filename}"
-        )
+    except Exception as error:
+        print(f"[ERROR] Failed to initialize eBPF monitor: {error}")
+        return 1
 
-    bpf["events"].open_perf_buffer(handle_event)
-
-    mode = "ALL PROCESSES" if args.pid == 0 else f"PID {args.pid}"
+    mode = (
+        "ALL PROCESSES"
+        if args.pid == 0
+        else f"PID {args.pid}"
+    )
 
     print(f"[KernelGuard] Monitoring: {mode}")
     print("[KernelGuard] Press Ctrl+C to stop.\n")
@@ -68,9 +120,16 @@ def main():
     try:
         while True:
             bpf.perf_buffer_poll()
+
     except KeyboardInterrupt:
         print("\n[KernelGuard] Monitoring stopped.")
 
+    except Exception as error:
+        print(f"\n[ERROR] Monitoring failed: {error}")
+        return 1
+
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
