@@ -1,17 +1,22 @@
+
 import unittest
 import ctypes
+import os
 
 from monitor import (
     ExecEvent,
+    NetworkEvent,
     decode_field,
     format_event,
+    format_network_event,
     parse_pid,
     get_source_path,
 )
-import os
 
 
 class TestKernelGuardMonitor(unittest.TestCase):
+
+    # Existing execution monitoring tests
 
     def test_decode_field(self):
         self.assertEqual(
@@ -70,6 +75,37 @@ class TestKernelGuardMonitor(unittest.TestCase):
         self.assertTrue(
             os.path.isfile(get_source_path())
         )
+
+    # New Day 5 network monitoring tests
+
+    def test_network_event_structure(self):
+        event = NetworkEvent()
+
+        self.assertEqual(
+            ctypes.sizeof(event),
+            32
+        )
+
+    def test_format_network_event(self):
+        event = NetworkEvent()
+
+        event.pid = 1234
+        event.uid = 1000
+        event.comm = b"python"
+
+        event.daddr = int.from_bytes(
+            b"\x7f\x00\x00\x01",
+            byteorder="little"
+        )
+
+        event.dport = 8080
+
+        result = format_network_event(event)
+
+        self.assertIn("1234", result)
+        self.assertIn("1000", result)
+        self.assertIn("python", result)
+        self.assertIn("127.0.0.1:8080", result)
 
 
 if __name__ == "__main__":
