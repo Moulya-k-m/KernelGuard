@@ -49,7 +49,7 @@ def format_event(event):
 
 
 def format_network_event(event):
-    """Format an outgoing IPv4 TCP connection event."""
+    """Format an outgoing IPv4 socket connection event."""
     comm = decode_field(event.comm)
 
     ip_address = socket.inet_ntop(
@@ -148,7 +148,7 @@ def main():
 
     print(f"[KernelGuard] Monitoring: {mode}")
     print("[KernelGuard] Process execution monitoring: ENABLED")
-    print("[KernelGuard] IPv4 TCP monitoring: ENABLED")
+    print("[KernelGuard] IPv4 connection monitoring: ENABLED")
     print("[KernelGuard] Press Ctrl+C to stop.\n")
 
     try:

@@ -1,6 +1,6 @@
+
 #include <uapi/linux/ptrace.h>
 #include <linux/sched.h>
-#include <net/sock.h>
 
 /* Process execution event */
 struct exec_event {
@@ -10,7 +10,7 @@ struct exec_event {
     char filename[256];
 };
 
-/* Network connection event */
+/* IPv4 connection event */
 struct network_event {
     u32 pid;
     u32 uid;
@@ -19,13 +19,21 @@ struct network_event {
     u16 dport;
 };
 
+/* Minimal userspace sockaddr_in layout */
+struct user_sockaddr_in {
+    u16 family;
+    u16 port;
+    u32 addr;
+    u8 zero[8];
+};
+
 BPF_PERF_OUTPUT(events);
 BPF_PERF_OUTPUT(network_events);
 
-/* PID filter: 0 means monitor all processes */
+/* PID filter: 0 monitors all processes */
 BPF_ARRAY(config, u32, 1);
 
-/* Existing process execution monitoring */
+/* Process execution monitoring */
 TRACEPOINT_PROBE(syscalls, sys_enter_execve) {
     struct exec_event event = {};
 
@@ -53,13 +61,27 @@ TRACEPOINT_PROBE(syscalls, sys_enter_execve) {
     return 0;
 }
 
-/* Outgoing IPv4 TCP connection monitoring */
-int kprobe__tcp_v4_connect(struct pt_regs *ctx) {
+/* IPv4 connection monitoring */
+TRACEPOINT_PROBE(syscalls, sys_enter_connect) {
     struct network_event event = {};
+    struct user_sockaddr_in address = {};
 
-    struct sock *sk = (struct sock *)PT_REGS_PARM1(ctx);
+    if (!args->uservaddr)
+        return 0;
 
-    if (!sk)
+    if (args->addrlen < sizeof(address))
+        return 0;
+
+    if (bpf_probe_read_user(
+        &address,
+        sizeof(address),
+        args->uservaddr
+    ) < 0) {
+        return 0;
+    }
+
+    /* AF_INET = 2 */
+    if (address.family != 2)
         return 0;
 
     event.pid = bpf_get_current_pid_tgid() >> 32;
@@ -75,24 +97,11 @@ int kprobe__tcp_v4_connect(struct pt_regs *ctx) {
 
     bpf_get_current_comm(&event.comm, sizeof(event.comm));
 
-    bpf_probe_read_kernel(
-        &event.daddr,
-        sizeof(event.daddr),
-        &sk->__sk_common.skc_daddr
-    );
-
-    u16 destination_port = 0;
-
-    bpf_probe_read_kernel(
-        &destination_port,
-        sizeof(destination_port),
-        &sk->__sk_common.skc_dport
-    );
-
-    event.dport = bpf_ntohs(destination_port);
+    event.daddr = address.addr;
+    event.dport = bpf_ntohs(address.port);
 
     network_events.perf_submit(
-        ctx,
+        args,
         &event,
         sizeof(event)
     );
