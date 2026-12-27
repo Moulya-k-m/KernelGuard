@@ -6,9 +6,11 @@ import os
 from monitor import (
     ExecEvent,
     NetworkEvent,
+    FileEvent,
     decode_field,
     format_event,
     format_network_event,
+    format_file_event,
     parse_pid,
     get_source_path,
 )
@@ -107,6 +109,48 @@ class TestKernelGuardMonitor(unittest.TestCase):
         self.assertIn("python", result)
         self.assertIn("127.0.0.1:8080", result)
 
+class TestFileMonitoring(unittest.TestCase):
 
+    def test_file_event_structure(self):
+        event = FileEvent()
+
+        self.assertEqual(
+            ctypes.sizeof(event),
+            288
+        )
+
+    def test_format_file_event(self):
+        event = FileEvent()
+
+        event.pid = 1234
+        event.uid = 1000
+        event.comm = b"python"
+        event.filename = b"test.txt"
+        event.bytes_requested = 512
+
+        result = format_file_event(event)
+
+        self.assertIn("[FILE WRITE]", result)
+        self.assertIn("1234", result)
+        self.assertIn("1000", result)
+        self.assertIn("python", result)
+        self.assertIn("test.txt", result)
+        self.assertIn("512", result)
+
+    def test_format_empty_filename(self):
+        event = FileEvent()
+        event.filename = b""
+
+        result = format_file_event(event)
+
+        self.assertIn("[FILE WRITE]", result)
+
+    def test_file_event_zero_bytes(self):
+        event = FileEvent()
+        event.bytes_requested = 0
+
+        result = format_file_event(event)
+
+        self.assertIn("BYTES: 0", result)
 if __name__ == "__main__":
     unittest.main()

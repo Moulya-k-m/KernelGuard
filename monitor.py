@@ -26,6 +26,16 @@ class NetworkEvent(ctypes.Structure):
     ]
 
 
+class FileEvent(ctypes.Structure):
+    _fields_ = [
+        ("pid", ctypes.c_uint),
+        ("uid", ctypes.c_uint),
+        ("comm", ctypes.c_char * 16),
+        ("filename", ctypes.c_char * 256),
+        ("bytes_requested", ctypes.c_uint64),
+    ]
+
+
 def decode_field(value):
     """Safely decode a null-terminated event field."""
     if isinstance(value, bytes):
@@ -49,7 +59,7 @@ def format_event(event):
 
 
 def format_network_event(event):
-    """Format an outgoing IPv4 socket connection event."""
+    """Format an outgoing IPv4 connection event."""
     comm = decode_field(event.comm)
 
     ip_address = socket.inet_ntop(
@@ -62,6 +72,20 @@ def format_network_event(event):
         f"UID: {event.uid:<6} "
         f"COMMAND: {comm:<16} "
         f"DESTINATION: {ip_address}:{event.dport}"
+    )
+
+
+def format_file_event(event):
+    """Format a file-write event."""
+    comm = decode_field(event.comm)
+    filename = decode_field(event.filename)
+
+    return (
+        f"[FILE WRITE] PID: {event.pid:<8} "
+        f"UID: {event.uid:<6} "
+        f"COMMAND: {comm:<16} "
+        f"FILE: {filename:<30} "
+        f"BYTES: {event.bytes_requested}"
     )
 
 
@@ -120,6 +144,10 @@ def main():
 
     try:
         bpf = BPF(src_file=source)
+        bpf.attach_kprobe(
+    event="vfs_write",
+    fn_name="trace_vfs_write"
+)
 
         bpf["config"][ctypes.c_int(0)] = ctypes.c_uint(args.pid)
 
@@ -137,8 +165,20 @@ def main():
             except Exception as error:
                 print(f"[ERROR] Network event: {error}")
 
+        def handle_file_event(cpu, data, size):
+            try:
+                event = bpf["file_events"].event(data)
+                print(format_file_event(event))
+            except Exception as error:
+                print(f"[ERROR] File event: {error}")
+
         bpf["events"].open_perf_buffer(handle_exec_event)
-        bpf["network_events"].open_perf_buffer(handle_network_event)
+        bpf["network_events"].open_perf_buffer(
+            handle_network_event
+        )
+        bpf["file_events"].open_perf_buffer(
+            handle_file_event
+        )
 
     except Exception as error:
         print(f"[ERROR] Failed to initialize eBPF monitor: {error}")
@@ -149,6 +189,7 @@ def main():
     print(f"[KernelGuard] Monitoring: {mode}")
     print("[KernelGuard] Process execution monitoring: ENABLED")
     print("[KernelGuard] IPv4 connection monitoring: ENABLED")
+    print("[KernelGuard] File write monitoring: ENABLED")
     print("[KernelGuard] Press Ctrl+C to stop.\n")
 
     try:

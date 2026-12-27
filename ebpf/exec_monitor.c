@@ -1,6 +1,7 @@
 
 #include <uapi/linux/ptrace.h>
 #include <linux/sched.h>
+#include <linux/fs.h>
 
 /* Process execution event */
 struct exec_event {
@@ -19,6 +20,15 @@ struct network_event {
     u16 dport;
 };
 
+/* File write event */
+struct file_event {
+    u32 pid;
+    u32 uid;
+    char comm[TASK_COMM_LEN];
+    char filename[256];
+    u64 bytes_requested;
+};
+
 /* Minimal userspace sockaddr_in layout */
 struct user_sockaddr_in {
     u16 family;
@@ -29,6 +39,7 @@ struct user_sockaddr_in {
 
 BPF_PERF_OUTPUT(events);
 BPF_PERF_OUTPUT(network_events);
+BPF_PERF_OUTPUT(file_events);
 
 /* PID filter: 0 monitors all processes */
 BPF_ARRAY(config, u32, 1);
@@ -102,6 +113,55 @@ TRACEPOINT_PROBE(syscalls, sys_enter_connect) {
 
     network_events.perf_submit(
         args,
+        &event,
+        sizeof(event)
+    );
+
+    return 0;
+}
+
+/* File system write monitoring */
+int trace_vfs_write(
+    struct pt_regs *ctx,
+    struct file *file,
+    const char __user *buf,
+    size_t count,
+    loff_t *pos
+) {
+    struct file_event event = {};
+
+    event.pid = bpf_get_current_pid_tgid() >> 32;
+    event.uid = (u32)bpf_get_current_uid_gid();
+
+    /* Apply the existing PID filter */
+    u32 zero = 0;
+    u32 *target_pid = config.lookup(&zero);
+
+    if (target_pid && *target_pid != 0 &&
+        event.pid != *target_pid) {
+        return 0;
+    }
+
+    if (!file)
+        return 0;
+
+    bpf_get_current_comm(&event.comm, sizeof(event.comm));
+
+    /* Read the filename from the kernel dentry */
+    struct dentry *dentry = file->f_path.dentry;
+
+    if (dentry) {
+        bpf_probe_read_kernel_str(
+            &event.filename,
+            sizeof(event.filename),
+            dentry->d_name.name
+        );
+    }
+
+    event.bytes_requested = count;
+
+    file_events.perf_submit(
+        ctx,
         &event,
         sizeof(event)
     );
