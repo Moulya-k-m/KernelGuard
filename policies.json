@@ -1,0 +1,37 @@
+{
+    "default_action": "ALLOW",
+    "rules": [
+        {
+            "name": "Block untrusted executable",
+            "event": "process",
+            "action": "DENY",
+            "conditions": {
+                "filename": "/tmp/untrusted.py"
+            }
+        },
+        {
+            "name": "Block restricted network port",
+            "event": "network",
+            "action": "DENY",
+            "conditions": {
+                "destination_port": 4444
+            }
+        },
+        {
+            "name": "Block sensitive file writes",
+            "event": "file",
+            "action": "DENY",
+            "conditions": {
+                "path_prefix": "/etc/"
+            }
+        },
+        {
+            "name": "Flag unusually large writes",
+            "event": "file",
+            "action": "DENY",
+            "conditions": {
+                "max_bytes": 1048576
+            }
+        }
+    ]
+}
